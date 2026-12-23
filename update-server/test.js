@@ -66,6 +66,15 @@ function get(port, path) {
   r = await get(port, '/download/17/evil.exe');
   assert.equal(r.status, 404);
 
+  r = await get(port, '/dl/Ab3dEf7h');
+  assert.equal(r.status, 200);
+  assert.equal(r.body, 'HELLO');
+
+  r = await get(port, '/dl/' + encodeURIComponent('../etc/passwd'));
+  assert.equal(r.status, 404, 'non-id path must be rejected, never forwarded');
+  r = await get(port, '/dl/' + encodeURIComponent('has space'));
+  assert.equal(r.status, 404, 'bad id characters must be rejected');
+
   server.close();
   console.log('all server tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

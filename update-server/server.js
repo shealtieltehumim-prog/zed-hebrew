@@ -15,6 +15,11 @@ const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
 const CACHE_MS = Number(process.env.CACHE_MS || 120000);
 const PORT = Number(process.env.PORT || 8080);
 
+// Plain reverse proxy for filebox downloads, reusing this already-whitelisted domain.
+// Only ever forwards to FILEBOX_UPSTREAM's own /d/<fid> route — never an arbitrary URL.
+const FILEBOX_UPSTREAM = (process.env.FILEBOX_UPSTREAM || 'https://files.shealtiel.link').replace(/\/+$/, '');
+const FID_RE = /^[A-Za-z0-9]{4,16}$/;
+
 // Rollout controls (Railway variables, no redeploy of the editor needed):
 //   BLOCKED_BUILDS="15,16"  builds that must never be offered
 //   PIN_BUILD="17"          offer exactly this build instead of the newest one
@@ -118,6 +123,32 @@ async function handle(req, res, fetchImpl = fetch) {
     const length = upstream.headers.get('content-length');
     if (length) headers['Content-Length'] = length;
     res.writeHead(200, headers);
+    Readable.fromWeb(upstream.body).on('error', () => res.destroy()).pipe(res);
+    return undefined;
+  }
+
+  // Reverse proxy for filebox: only ever forwards to FILEBOX_UPSTREAM's own /d/<fid>,
+  // never to an arbitrary address, so this never becomes an open relay.
+  const fileboxDl = /^\/dl\/([^/]+)$/.exec(path);
+  if (fileboxDl) {
+    const fid = fileboxDl[1];
+    if (!FID_RE.test(fid)) return sendJson(res, 404, { error: 'not found' });
+    const method = req.method === 'HEAD' ? 'HEAD' : 'GET';
+    const reqHeaders = {};
+    if (req.headers.range) reqHeaders.range = req.headers.range;
+    let upstream;
+    try {
+      upstream = await fetchImpl(`${FILEBOX_UPSTREAM}/d/${fid}`, { method, headers: reqHeaders, redirect: 'follow' });
+    } catch (error) {
+      return sendJson(res, 502, { error: 'upstream unreachable' });
+    }
+    const outHeaders = { 'Cache-Control': 'private, max-age=0' };
+    for (const h of ['content-type', 'content-length', 'content-range', 'content-disposition', 'accept-ranges']) {
+      const v = upstream.headers.get(h);
+      if (v) outHeaders[h] = v;
+    }
+    res.writeHead(upstream.status, outHeaders);
+    if (method === 'HEAD' || !upstream.body) return res.end();
     Readable.fromWeb(upstream.body).on('error', () => res.destroy()).pipe(res);
     return undefined;
   }
